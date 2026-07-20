@@ -1,90 +1,91 @@
-# detached playlist
+# Detached Playlist
 
-an IINA plugin that puts the playlist in its own window, separate from the video.
+An IINA plugin that puts the playlist in its own window, separate from the video.
 
 IINA shows the playlist as a sidebar inside the player window, or as a strip in
-the mini player. if you run a second display, or you just want the list beside
-the video instead of on top of it, there isnt a built in option for that. this
+the mini player. If you run a second display, or you simply want the list beside
+the video instead of on top of it, there is no built-in option for that. This
 adds one.
 
-![the playlist tab](docs/playlist.png)
+![The playlist tab](docs/playlist.png)
 
-![the chapters tab](docs/chapters.png)
+![The chapters tab](docs/chapters.png)
 
-## what it does
+## What it does
 
-the window has the same two tabs the built in sidebar has, Playlist and
-Chapters.
+The window has the same two tabs as the built-in sidebar: Playlist and Chapters.
 
-the playlist tab gives you the file list with a duration on every row, the
-current item highlighted and scrolled into view, click to jump, drag to
-reorder, and a right click menu with play, play next, remove, remove others and
-show in finder. theres a filter box, and the toolbar has prev, play/pause,
-next, shuffle, loop playlist and add files. the currently playing row also gets
-a live progress bar, and rows you have watched before show where you left off.
+The Playlist tab shows the file list with a duration on every row, the current
+item highlighted and scrolled into view, click to jump, drag to reorder, and a
+right-click menu with Play, Play Next, Remove, Remove Others and Show in Finder.
+There is a filter box, and the toolbar has previous, play/pause, next, shuffle,
+loop playlist and add files. The row that is currently playing also gets a live
+progress bar, and rows you have watched before show where you left off.
 
-chapters shows each chapter with its start and end time and jumps on click,
-same as the native tab.
+The Chapters tab lists each chapter with its start and end time, and jumps to it
+on click, the same as the native tab.
 
-keyboard: arrows move the selection, enter plays, delete removes, space is
-play/pause, slash focuses the filter.
+Keyboard: arrow keys move the selection, Enter plays, Delete removes, Space
+toggles play/pause, and `/` focuses the filter.
 
-## about the durations
+## About the durations
 
-this was the annoying part. IINA does compute a duration for every playlist
-row, but it keeps them in a private in memory cache that plugins cant read, and
-it drops the whole thing when the app quits. so the plugin works them out on its
+This was the fiddly part. IINA does compute a duration for every playlist row,
+but it keeps those values in a private in-memory cache that plugins cannot read,
+and it discards the cache when the app quits. So the plugin works them out on its
 own, in three steps:
 
-1- if the file shows up in IINAs playback history, take the duration and the
-resume position from there.
+1. If the file appears in IINA's playback history, take the duration and the
+   resume position from there.
+2. Otherwise, look it up in a local cache.
+3. Otherwise, probe it in the background with `mdls`, which ships with macOS. If
+   `mdls` returns nothing, which happens with `.mkv` because Spotlight does not
+   index duration for those files, it falls back to `ffprobe` when that is
+   installed.
 
-2- otherwise look it up in a local cache.
+Results are cached permanently, so a file is probed once and never again. The
+cache is keyed by a hash of the path rather than the path itself, so the
+preferences file does not end up holding a readable list of everything you have
+played.
 
-3- otherwise probe it in the background with mdls, which ships with macOS. if
-mdls comes back empty, which happens with mkv because spotlight doesnt index
-duration for those, it falls back to ffprobe when you have it installed.
+Network entries do not get a duration, since there is nothing to probe.
 
-results are cached for good, so a file gets probed once and never again. the
-cache is keyed by a hash of the path instead of the path itself, so the
-preferences file doesnt end up holding a readable list of everything you played.
+## Permissions
 
-network entries dont get a duration, theres nothing to probe.
+The plugin requests `file-system`. That is because IINA gates
+`iina.utils.exec()` behind this permission, and `exec` is what runs `mdls` and
+`ffprobe`. The plugin never reads file contents and makes no network requests.
+If you deny it, everything still works; you only lose durations for files you
+have never played.
 
-## permissions
+## Install
 
-it asks for file-system. thats because IINA gates iina.utils.exec behind that
-permission and exec is what runs mdls and ffprobe. the plugin never reads file
-contents and makes no network requests. deny it and everything still works, you
-just lose durations for files you have never played.
+Download the `.iinaplgz` file from
+[Releases](https://github.com/HowDidTheCatGetSoFat/iina-detached-playlist/releases)
+and open it with IINA, then enable the plugin in **Settings → Plugins**. Newly
+installed plugins start disabled.
 
-## install
-
-grab the .iinaplgz from releases and open it with IINA, then enable the plugin
-in Settings > Plugins. new plugins start disabled.
-
-for hacking on it, clone the repo and run
+To work on the plugin, clone the repository and run:
 
 ```console
 ./install-dev.sh
 ```
 
-which symlinks the folder into IINAs plugins directory as a dev plugin, so
-edits are picked up without repackaging. restart IINA after installing.
+This symlinks the folder into IINA's plugins directory as a development plugin,
+so your edits are picked up without repackaging. Restart IINA after installing.
 
-open the window from Plugin > Detached Playlist Window or with option command P.
-theres also a toggle in the plugin settings to open it automatically when a file
-starts.
+Open the window from **Plugin → Detached Playlist Window** or with `⌥⌘P`. There
+is also a setting to open it automatically when a file starts playing.
 
-## what it cant do
+## What it cannot do
 
-the thing i actually wanted and could not get is making IINAs own playlist
-button in the control bar open this window instead of the sidebar. the toolbar
-is a compiled Int enum, theres no plugin API to add or replace a button there,
-and no event that reports the sidebar opening, so you cant even react after the
-fact. the clean fix would be a plugin API for contributing a toolbar button,
-which i want to propose upstream at some point.
+The one thing I wanted and could not get is making IINA's own playlist button in
+the control bar open this window instead of the sidebar. The toolbar is a
+compiled `Int` enum, there is no plugin API for adding or replacing a button
+there, and no event reports the sidebar opening, so the plugin cannot even react
+after the fact. The clean fix would be a plugin API for contributing a toolbar
+button, which I would like to propose upstream.
 
-## license
+## License
 
 MIT
