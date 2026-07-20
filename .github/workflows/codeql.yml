@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
   schedule:
     # mondays, offset so it doesnt land on the hour with everyone else
     - cron: "27 4 * * 1"
