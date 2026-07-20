@@ -1,0 +1,19 @@
+{
+  "name": "Detached Playlist",
+  "author": {
+    "name": "Mariano Abad (fxd0h)"
+  },
+  "identifier": "com.fxd0h.detached-playlist",
+  "version": "1.0.0",
+  "description": "Show the playlist in a separate, floating window detached from the video. Useful for multi display and home cinema setups.",
+  "entry": "main.js",
+  "preferencesPage": "pref.html",
+  "preferenceDefaults": {
+    "autoOpenDetachedPlaylist": false
+  },
+  "permissions": [
+    "file-system"
+  ],
+  "ghRepo": "fxd0h/iina-detached-playlist",
+  "ghVersion": 1
+}

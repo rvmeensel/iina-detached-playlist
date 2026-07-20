@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Detached Playlist Preferences</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+      font-size: 13px;
+      color: #1d1d1f;
+      padding: 16px 18px;
+      line-height: 1.5;
+    }
+    @media (prefers-color-scheme: dark) { body { color: #f2f2f7; } }
+    h2 { font-size: 15px; margin: 0 0 12px; }
+    .row { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; }
+    .row input { margin-top: 2px; }
+    .hint { color: rgba(127, 127, 127, 0.9); font-size: 12px; margin: 2px 0 0 24px; }
+    code { font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h2>Detached Playlist</h2>
+
+  <label class="row">
+    <input type="checkbox" data-pref-key="autoOpenDetachedPlaylist" />
+    <span>Automatically open the floating playlist window when a file starts playing</span>
+  </label>
+  <div class="hint">
+    Otherwise, open it from <b>Plugin → Detached Playlist Window</b> or with
+    <code>⌥⌘P</code>.
+  </div>
+
+</body>
+</html>

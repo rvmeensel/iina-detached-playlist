@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Playlist</title>
+  <style>
+    :root {
+      --bg: #f4f4f5;
+      --chrome-bg: rgba(246, 246, 248, 0.92);
+      --border: rgba(0, 0, 0, 0.10);
+      --text: #1d1d1f;
+      --text-dim: rgba(0, 0, 0, 0.45);
+      --row-hover: rgba(0, 0, 0, 0.05);
+      --accent: #0a84ff;
+      --accent-fg: #ffffff;
+      --btn-hover: rgba(0, 0, 0, 0.08);
+      --resume: rgba(10, 132, 255, 0.85);
+      --field-bg: rgba(0, 0, 0, 0.06);
+      --menu-bg: #ffffff;
+      --menu-shadow: rgba(0, 0, 0, 0.25);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1e1e1f;
+        --chrome-bg: rgba(38, 38, 40, 0.92);
+        --border: rgba(255, 255, 255, 0.12);
+        --text: #f2f2f7;
+        --text-dim: rgba(255, 255, 255, 0.45);
+        --row-hover: rgba(255, 255, 255, 0.07);
+        --btn-hover: rgba(255, 255, 255, 0.12);
+        --resume: rgba(10, 132, 255, 0.95);
+        --field-bg: rgba(255, 255, 255, 0.10);
+        --menu-bg: #2c2c2e;
+        --menu-shadow: rgba(0, 0, 0, 0.5);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+      font-size: 13px; color: var(--text); background: var(--bg);
+      -webkit-user-select: none; user-select: none; cursor: default;
+    }
+    body { display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Tabs (Playlist / Chapters), mirrors IINA's sidebar tabs */
+    #tabs {
+      flex: 0 0 auto; display: flex; gap: 2px; padding: 6px 10px 0;
+      background: var(--chrome-bg);
+    }
+    .tab {
+      appearance: none; border: none; background: transparent; color: var(--text-dim);
+      font-size: 12px; font-weight: 500; padding: 5px 10px 6px; border-radius: 6px 6px 0 0;
+      cursor: default; border-bottom: 2px solid transparent;
+    }
+    .tab:hover { color: var(--text); }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+
+    #toolbar {
+      flex: 0 0 auto; display: flex; align-items: center; gap: 2px;
+      height: 38px; padding: 0 8px;
+      background: var(--chrome-bg); border-bottom: 1px solid var(--border);
+    }
+    .tbtn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 26px; padding: 0;
+      border: none; border-radius: 6px; background: transparent; color: var(--text);
+      line-height: 0; cursor: default;
+    }
+    .tbtn:hover { background: var(--btn-hover); }
+    .tbtn:active { opacity: 0.65; }
+    .tbtn.active { background: var(--btn-hover); color: var(--accent); }
+    .sep { width: 1px; height: 16px; background: var(--border); margin: 0 4px; }
+    #count { margin-left: auto; color: var(--text-dim); font-size: 11px; padding-right: 4px; font-variant-numeric: tabular-nums; }
+
+    #searchbar { flex: 0 0 auto; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--chrome-bg); }
+    #search {
+      width: 100%; height: 24px; padding: 0 9px;
+      border: none; border-radius: 6px; background: var(--field-bg); color: var(--text);
+      font-size: 12px; outline: none;
+    }
+    #search::placeholder { color: var(--text-dim); }
+
+    .listview { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 4px 0; display: none; }
+    .listview.on { display: block; }
+
+    .row {
+      position: relative; display: flex; align-items: center; gap: 8px;
+      height: 30px; padding: 0 10px;
+      border-top: 1px solid transparent; border-bottom: 1px solid transparent;
+    }
+    .row:hover { background: var(--row-hover); }
+    .row.current { background: var(--accent); color: var(--accent-fg); }
+    .row.current .num, .row.current .name, .row.current .time { color: var(--accent-fg); }
+    .row.selected { box-shadow: inset 0 0 0 2px rgba(10, 132, 255, 0.85); border-radius: 4px; }
+    .row.current.selected { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.9); }
+    .row.dragging { opacity: 0.4; }
+    .row.drop-before { border-top-color: var(--accent); }
+    .row.drop-after { border-bottom-color: var(--accent); }
+
+    .num {
+      flex: 0 0 20px; display: flex; align-items: center; justify-content: center;
+      color: var(--text-dim); font-variant-numeric: tabular-nums; font-size: 11px; line-height: 0;
+    }
+    .name { flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .name > span { overflow: hidden; text-overflow: ellipsis; }
+    .net { flex: 0 0 auto; opacity: 0.65; line-height: 0; }
+    .time { flex: 0 0 auto; color: var(--text-dim); font-variant-numeric: tabular-nums; font-size: 10px; padding-left: 6px; }
+    .remove {
+      flex: 0 0 auto; visibility: hidden; width: 18px; height: 18px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: none; border-radius: 9px; background: transparent; color: inherit;
+      opacity: 0.5; line-height: 0; cursor: default;
+    }
+    .row:hover .remove { visibility: visible; }
+    .remove:hover { opacity: 1; background: var(--btn-hover); }
+
+    .progress { position: absolute; left: 0; bottom: 0; height: 2px; width: 0%; background: var(--resume); }
+    .row.current .progress { background: rgba(255, 255, 255, 0.9); }
+
+    #empty { flex: 1 1 auto; display: none; align-items: center; justify-content: center; color: var(--text-dim); font-size: 13px; padding: 24px; text-align: center; }
+
+    #ctx {
+      position: fixed; display: none; z-index: 10; min-width: 168px; padding: 4px;
+      background: var(--menu-bg); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 6px 24px var(--menu-shadow);
+    }
+    .ctxitem { display: block; width: 100%; text-align: left; padding: 5px 10px; border: none; border-radius: 5px; background: transparent; color: var(--text); font-size: 13px; cursor: default; }
+    .ctxitem:hover { background: var(--accent); color: var(--accent-fg); }
+    .ctxsep { height: 1px; background: var(--border); margin: 4px 6px; }
+  </style>
+</head>
+<body>
+  <div id="tabs">
+    <button class="tab active" data-tab="playlist">Playlist</button>
+    <button class="tab" data-tab="chapters">Chapters</button>
+  </div>
+
+  <div id="toolbar">
+    <button class="tbtn" id="prev" title="Previous"></button>
+    <button class="tbtn" id="playpause" title="Pause"></button>
+    <button class="tbtn" id="next" title="Next"></button>
+    <span class="sep pl-only"></span>
+    <button class="tbtn pl-only" id="shuffle" title="Shuffle"></button>
+    <button class="tbtn pl-only" id="loop" title="Loop playlist"></button>
+    <button class="tbtn pl-only" id="add" title="Add files…"></button>
+    <span id="count"></span>
+    <button class="tbtn" id="refresh" title="Refresh"></button>
+  </div>
+
+  <div id="searchbar">
+    <input id="search" type="search" placeholder="Filter…  (/ to focus)" autocomplete="off" spellcheck="false" />
+  </div>
+
+  <div id="list" class="listview on"></div>
+  <div id="chapterlist" class="listview"></div>
+  <div id="empty"></div>
+
+  <div id="ctx">
+    <button class="ctxitem" data-act="play">Play</button>
+    <button class="ctxitem" data-act="play-next">Play Next</button>
+    <div class="ctxsep"></div>
+    <button class="ctxitem" data-act="remove">Remove</button>
+    <button class="ctxitem" data-act="remove-others">Remove Others</button>
+    <div class="ctxsep" data-reveal-sep></div>
+    <button class="ctxitem" data-act="reveal">Show in Finder</button>
+  </div>
+
+  <script>
+    (function () {
+      var bridge = window.iina;
+      var NS = "http://www.w3.org/2000/svg";
+
+      // SF Symbol-style icons matching the ones IINA itself uses
+      // (repeat, shuffle, plus, xmark, arrow.clockwise, globe, play, pause).
+      var ICONS = {
+        play:    { f: 1, d: ["M8 5.5v13l11-6.5z"] },
+        pause:   { f: 1, d: ["M7 5.5h3.2v13H7z", "M13.8 5.5H17v13h-3.2z"] },
+        prev:    { f: 1, d: ["M6 5.5h2.4v13H6z", "M19.5 6v12L10 12z"] },
+        next:    { f: 1, d: ["M15.6 5.5H18v13h-2.4z", "M4.5 6v12L14 12z"] },
+        shuffle: { d: ["M3 7h3.2c1.2 0 2 .6 2.8 1.7l5.2 7.6c.8 1.1 1.6 1.7 2.8 1.7H21",
+                       "M3 17h3.2c1.2 0 2-.6 2.8-1.7l5.2-7.6C15 6.6 15.8 6 17 6H21",
+                       "M18 3.5 21 6l-3 2.5", "M18 15.5 21 18l-3 2.5"] },
+        repeat:  { d: ["M17 2.5 20.5 6 17 9.5", "M20.5 6H8A4.5 4.5 0 0 0 3.5 10.5V12",
+                       "M7 21.5 3.5 18 7 14.5", "M3.5 18H16a4.5 4.5 0 0 0 4.5-4.5V12"] },
+        plus:    { d: ["M12 5v14", "M5 12h14"] },
+        xmark:   { d: ["M6.5 6.5l11 11", "M17.5 6.5l-11 11"] },
+        refresh: { d: ["M20.5 12a8.5 8.5 0 1 1-2.6-6.1", "M20.5 3.5V9H15"] },
+        globe:   { d: ["M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6Z", "M3.4 12h17.2",
+                       "M12 3.2c2.4 2.6 2.4 15 0 17.6", "M12 3.2c-2.4 2.6-2.4 15 0 17.6"] }
+      };
+      function svgIcon(name, size) {
+        var spec = ICONS[name];
+        var svg = document.createElementNS(NS, "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("width", size || 14);
+        svg.setAttribute("height", size || 14);
+        if (!spec) return svg;
+        spec.d.forEach(function (d) {
+          var p = document.createElementNS(NS, "path");
+          p.setAttribute("d", d);
+          if (spec.f) { p.setAttribute("fill", "currentColor"); }
+          else {
+            p.setAttribute("fill", "none");
+            p.setAttribute("stroke", "currentColor");
+            p.setAttribute("stroke-width", "1.7");
+            p.setAttribute("stroke-linecap", "round");
+            p.setAttribute("stroke-linejoin", "round");
+          }
+          svg.appendChild(p);
+        });
+        return svg;
+      }
+      function setIcon(el, name, size) { el.textContent = ""; el.appendChild(svgIcon(name, size)); }
+
+      var state = { items: [], chapters: [], paused: false, loop: false, current: null };
+      var tab = "playlist";
+      var filterText = "";
+      var selIndex = null;
+      var dragFrom = null;
+      var cur = null;
+      var ctxIndex = null;
+
+      var listEl = document.getElementById("list");
+      var chapEl = document.getElementById("chapterlist");
+      var emptyEl = document.getElementById("empty");
+      var countEl = document.getElementById("count");
+      var playPauseBtn = document.getElementById("playpause");
+      var loopBtn = document.getElementById("loop");
+      var searchEl = document.getElementById("search");
+      var ctxEl = document.getElementById("ctx");
+
+      setIcon(document.getElementById("prev"), "prev");
+      setIcon(document.getElementById("next"), "next");
+      setIcon(document.getElementById("shuffle"), "shuffle");
+      setIcon(loopBtn, "repeat");
+      setIcon(document.getElementById("add"), "plus");
+      setIcon(document.getElementById("refresh"), "refresh");
+
+      function send(name, data) { bridge.postMessage(name, data || {}); }
+
+      function basename(path) {
+        if (!path) return "";
+        var p = String(path).split(/[?#]/)[0];
+        var parts = p.split("/");
+        var last = parts[parts.length - 1] || p;
+        try { last = decodeURIComponent(last); } catch (e) {}
+        return last;
+      }
+      function stripExt(s) { return String(s).replace(/\.[^.\/\\ ]{1,8}$/, ""); }
+      function displayName(item) {
+        var b;
+        if (item.title && String(item.title).trim()) b = item.title;
+        else if (item.isNetwork) b = item.filename;
+        else b = basename(item.filename);
+        return stripExt(b) || item.filename || "Untitled";
+      }
+      function fmt(sec) {
+        sec = Math.max(0, Math.floor(sec || 0));
+        var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+        var mm = (h > 0 && m < 10 ? "0" : "") + m, ss = (s < 10 ? "0" : "") + s;
+        return (h > 0 ? h + ":" : "") + mm + ":" + ss;
+      }
+
+      function activeItems() {
+        var src = tab === "chapters" ? (state.chapters || []) : (state.items || []);
+        if (!filterText) return src;
+        var q = filterText.toLowerCase();
+        return src.filter(function (it) {
+          var label = tab === "chapters" ? it.title : displayName(it) + " " + it.filename;
+          return String(label).toLowerCase().indexOf(q) >= 0;
+        });
+      }
+
+      function ensureSelection(visible) {
+        if (selIndex === null) {
+          var c = visible.filter(function (v) { return v.isCurrent; })[0];
+          selIndex = c ? c.index : (visible[0] ? visible[0].index : null);
+        } else if (!visible.some(function (v) { return v.index === selIndex; })) {
+          selIndex = visible[0] ? visible[0].index : null;
+        }
+      }
+      function currentListEl() { return tab === "chapters" ? chapEl : listEl; }
+      function applySelection() {
+        var rows = currentListEl().querySelectorAll(".row");
+        for (var i = 0; i < rows.length; i++) {
+          var isSel = parseInt(rows[i].dataset.index, 10) === selIndex;
+          rows[i].classList.toggle("selected", isSel);
+          if (isSel) rows[i].scrollIntoView({ block: "nearest" });
+        }
+      }
+      function moveSelection(delta) {
+        var visible = activeItems();
+        if (!visible.length) return;
+        var pos = -1;
+        for (var i = 0; i < visible.length; i++) if (visible[i].index === selIndex) { pos = i; break; }
+        pos = pos < 0 ? 0 : Math.max(0, Math.min(visible.length - 1, pos + delta));
+        selIndex = visible[pos].index;
+        applySelection();
+      }
+
+      function setCurrent(c) {
+        if (!c || !c.duration || c.duration <= 0) { cur = null; return; }
+        cur = { duration: c.duration, position: c.position || 0, paused: !!c.paused, baseAt: Date.now() };
+      }
+      function displayedPosition() {
+        if (!cur) return 0;
+        if (cur.paused) return cur.position;
+        return Math.min(cur.duration, cur.position + (Date.now() - cur.baseAt) / 1000);
+      }
+      function updateProgressUI() {
+        var row = listEl.querySelector(".row.current");
+        if (!row || !cur) return;
+        var bar = row.querySelector(".progress");
+        var t = row.querySelector(".time");
+        var pos = displayedPosition();
+        if (bar) bar.style.width = (cur.duration > 0 ? (pos / cur.duration) * 100 : 0) + "%";
+        if (t) t.textContent = fmt(pos) + " / " + fmt(cur.duration);
+      }
+
+      function clearDropMarkers() {
+        var m = listEl.querySelectorAll(".drop-before,.drop-after");
+        for (var i = 0; i < m.length; i++) m[i].classList.remove("drop-before", "drop-after");
+      }
+
+      function makeNum(isCurrent, isPlaying, n) {
+        var num = document.createElement("span");
+        num.className = "num";
+        if (isCurrent) num.appendChild(svgIcon(isPlaying === false ? "pause" : "play", 10));
+        else num.textContent = String(n);
+        return num;
+      }
+
+      function renderPlaylist() {
+        var all = state.items || [];
+        var visible = activeItems();
+        var canDrag = !filterText;
+        ensureSelection(visible);
+
+        var frag = document.createDocumentFragment();
+        visible.forEach(function (item) {
+          var row = document.createElement("div");
+          row.className = "row" + (item.isCurrent ? " current" : "") + (item.index === selIndex ? " selected" : "");
+          if (canDrag) row.setAttribute("draggable", "true");
+          row.dataset.index = String(item.index);
+
+          row.appendChild(makeNum(item.isCurrent, item.isPlaying, item.index + 1));
+
+          var name = document.createElement("span");
+          name.className = "name";
+          if (item.isNetwork) {
+            var g = document.createElement("span"); g.className = "net";
+            g.appendChild(svgIcon("globe", 11)); name.appendChild(g);
+          }
+          var label = document.createElement("span");
+          label.textContent = displayName(item);
+          name.appendChild(label);
+          name.title = item.filename || displayName(item);
+          row.appendChild(name);
+
+          var hasDuration = item.duration > 0;
+          if (item.isCurrent || hasDuration) {
+            var time = document.createElement("span");
+            time.className = "time";
+            if (!item.isCurrent && hasDuration) time.textContent = fmt(item.duration);
+            row.appendChild(time);
+          }
+
+          var rm = document.createElement("button");
+          rm.className = "remove"; rm.title = "Remove from playlist";
+          rm.appendChild(svgIcon("xmark", 11));
+          rm.addEventListener("click", function (ev) { ev.stopPropagation(); send("remove", { index: item.index }); });
+          row.appendChild(rm);
+
+          if (item.isCurrent) {
+            var bar = document.createElement("div"); bar.className = "progress"; row.appendChild(bar);
+          } else if (hasDuration && item.progress > 0) {
+            var rbar = document.createElement("div"); rbar.className = "progress";
+            rbar.style.width = Math.min(100, (item.progress / item.duration) * 100) + "%";
+            row.appendChild(rbar);
+          }
+
+          row.addEventListener("click", function () { selIndex = item.index; applySelection(); send("play", { index: item.index }); });
+          row.addEventListener("contextmenu", function (ev) { ev.preventDefault(); openCtx(ev, item.index); });
+
+          if (canDrag) {
+            row.addEventListener("dragstart", function (ev) {
+              dragFrom = item.index; row.classList.add("dragging");
+              ev.dataTransfer.effectAllowed = "move";
+              try { ev.dataTransfer.setData("text/plain", String(item.index)); } catch (e) {}
+            });
+            row.addEventListener("dragend", function () { dragFrom = null; clearDropMarkers(); row.classList.remove("dragging"); });
+            row.addEventListener("dragover", function (ev) {
+              ev.preventDefault(); ev.dataTransfer.dropEffect = "move";
+              var rect = row.getBoundingClientRect();
+              clearDropMarkers();
+              row.classList.add((ev.clientY - rect.top) > rect.height / 2 ? "drop-after" : "drop-before");
+            });
+            row.addEventListener("drop", function (ev) {
+              ev.preventDefault();
+              if (dragFrom === null) return;
+              var rect = row.getBoundingClientRect();
+              var to = item.index + ((ev.clientY - rect.top) > rect.height / 2 ? 1 : 0);
+              clearDropMarkers(); send("move", { from: dragFrom, to: to }); dragFrom = null;
+            });
+          }
+          frag.appendChild(row);
+        });
+
+        listEl.innerHTML = "";
+        listEl.appendChild(frag);
+        updateProgressUI();
+        var curRow = listEl.querySelector(".row.current");
+        if (curRow && !filterText) curRow.scrollIntoView({ block: "nearest" });
+        return { total: all.length, shown: visible.length };
+      }
+
+      function renderChapters() {
+        var all = state.chapters || [];
+        var visible = activeItems();
+        ensureSelection(visible);
+
+        var frag = document.createDocumentFragment();
+        visible.forEach(function (ch) {
+          var row = document.createElement("div");
+          row.className = "row" + (ch.isCurrent ? " current" : "") + (ch.index === selIndex ? " selected" : "");
+          row.dataset.index = String(ch.index);
+
+          row.appendChild(makeNum(ch.isCurrent, true, ch.index + 1));
+
+          var name = document.createElement("span");
+          name.className = "name";
+          var label = document.createElement("span");
+          label.textContent = ch.title;
+          name.appendChild(label);
+          name.title = ch.title;
+          row.appendChild(name);
+
+          var time = document.createElement("span");
+          time.className = "time";
+          time.textContent = fmt(ch.start) + " → " + fmt(ch.end);
+          row.appendChild(time);
+
+          row.addEventListener("click", function () {
+            selIndex = ch.index; applySelection(); send("play-chapter", { index: ch.index });
+          });
+          frag.appendChild(row);
+        });
+
+        chapEl.innerHTML = "";
+        chapEl.appendChild(frag);
+        var curRow = chapEl.querySelector(".row.current");
+        if (curRow && !filterText) curRow.scrollIntoView({ block: "nearest" });
+        return { total: all.length, shown: visible.length };
+      }
+
+      function render() {
+        loopBtn.classList.toggle("active", !!state.loop);
+        setIcon(playPauseBtn, state.paused ? "play" : "pause");
+        playPauseBtn.title = state.paused ? "Play" : "Pause";
+
+        var onChapters = tab === "chapters";
+        // render() owns the tab indicator, not just the click handler
+        var tabs = document.querySelectorAll(".tab");
+        for (var t = 0; t < tabs.length; t++) tabs[t].classList.toggle("active", tabs[t].dataset.tab === tab);
+        var plOnly = document.querySelectorAll(".pl-only");
+        for (var i = 0; i < plOnly.length; i++) plOnly[i].style.display = onChapters ? "none" : "";
+
+        var r = onChapters ? renderChapters() : renderPlaylist();
+
+        var noun = onChapters ? "chapter" : "item";
+        var totalTxt = "";
+        if (!onChapters) {
+          var all = state.items || [];
+          if (all.length && all.every(function (it) { return it.duration > 0; })) {
+            totalTxt = " · " + fmt(all.reduce(function (a, it) { return a + it.duration; }, 0));
+          }
+        }
+        var shownTxt = filterText ? (r.shown + "/" + r.total) : String(r.total);
+        countEl.textContent = r.total ? (shownTxt + " " + noun + (r.total === 1 ? "" : "s") + totalTxt) : "";
+
+        // Both lists are driven purely by inline display. Mixing an inline
+        // style with the .on class left the inactive list visible on tab switch.
+        var isEmpty = r.shown === 0;
+        listEl.style.display = (!onChapters && !isEmpty) ? "block" : "none";
+        chapEl.style.display = (onChapters && !isEmpty) ? "block" : "none";
+        emptyEl.style.display = isEmpty ? "flex" : "none";
+        if (isEmpty) {
+          emptyEl.textContent = r.total ? "No matches"
+            : (onChapters ? "This file has no chapters" : "No items in the playlist");
+        }
+      }
+
+      // ---- context menu (playlist only) ----
+      function openCtx(ev, index) {
+        if (tab === "chapters") return;
+        ctxIndex = index;
+        selIndex = index; applySelection();
+        var item = (state.items || []).filter(function (x) { return x.index === index; })[0];
+        var local = item && !item.isNetwork;
+        var rBtn = ctxEl.querySelector('[data-act="reveal"]');
+        var rSep = ctxEl.querySelector('[data-reveal-sep]');
+        if (rBtn) rBtn.style.display = local ? "block" : "none";
+        if (rSep) rSep.style.display = local ? "block" : "none";
+        ctxEl.style.display = "block";
+        var x = Math.min(ev.clientX, window.innerWidth - ctxEl.offsetWidth - 6);
+        var y = Math.min(ev.clientY, window.innerHeight - ctxEl.offsetHeight - 6);
+        ctxEl.style.left = x + "px"; ctxEl.style.top = y + "px";
+      }
+      function closeCtx() { ctxEl.style.display = "none"; ctxIndex = null; }
+      ctxEl.addEventListener("click", function (ev) {
+        var act = ev.target && ev.target.dataset ? ev.target.dataset.act : null;
+        if (!act || ctxIndex === null) return;
+        if (act === "play") send("play", { index: ctxIndex });
+        else if (act === "play-next") send("play-next", { index: ctxIndex });
+        else if (act === "remove") send("remove", { index: ctxIndex });
+        else if (act === "remove-others") send("remove-others", {});
+        else if (act === "reveal") send("reveal", { index: ctxIndex });
+        closeCtx();
+      });
+      window.addEventListener("mousedown", function (ev) { if (!ctxEl.contains(ev.target)) closeCtx(); });
+      window.addEventListener("blur", closeCtx);
+      listEl.addEventListener("scroll", closeCtx);
+
+      // ---- tabs ----
+      var tabBtns = document.querySelectorAll(".tab");
+      for (var t = 0; t < tabBtns.length; t++) {
+        tabBtns[t].addEventListener("click", function (ev) {
+          var name = ev.currentTarget.dataset.tab;
+          if (name === tab) return;
+          tab = name; selIndex = null; closeCtx();
+          render();
+        });
+      }
+
+      // ---- messages ----
+      bridge.onMessage("playlist:update", function (data) {
+        state = data || { items: [], chapters: [], paused: false, loop: false, current: null };
+        if (!state.chapters) state.chapters = [];
+        if (state.current) { state.current.paused = state.paused; setCurrent(state.current); }
+        else cur = null;
+        render();
+      });
+      bridge.onMessage("progress", function (data) { if (data) setCurrent(data); updateProgressUI(); });
+
+      // ---- toolbar ----
+      document.getElementById("prev").addEventListener("click", function () { send("prev"); });
+      document.getElementById("next").addEventListener("click", function () { send("next"); });
+      playPauseBtn.addEventListener("click", function () { send("toggle-pause"); });
+      document.getElementById("shuffle").addEventListener("click", function () { send("shuffle"); });
+      loopBtn.addEventListener("click", function () { send("toggle-loop"); });
+      document.getElementById("add").addEventListener("click", function () { send("add-files"); });
+      document.getElementById("refresh").addEventListener("click", function () { send("refresh"); });
+      listEl.addEventListener("dragover", function (ev) { ev.preventDefault(); });
+
+      // ---- search ----
+      searchEl.addEventListener("input", function () { filterText = searchEl.value.trim(); render(); });
+      searchEl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") { searchEl.value = ""; filterText = ""; render(); searchEl.blur(); }
+        else if (ev.key === "Enter") { activate(); }
+        else if (ev.key === "ArrowDown") { ev.preventDefault(); searchEl.blur(); moveSelection(1); }
+      });
+
+      function activate() {
+        if (selIndex === null) return;
+        send(tab === "chapters" ? "play-chapter" : "play", { index: selIndex });
+      }
+
+      // ---- keyboard navigation ----
+      document.addEventListener("keydown", function (ev) {
+        if (document.activeElement === searchEl) return;
+        if (ctxEl.style.display === "block" && ev.key === "Escape") { closeCtx(); return; }
+        switch (ev.key) {
+          case "ArrowDown": ev.preventDefault(); moveSelection(1); break;
+          case "ArrowUp": ev.preventDefault(); moveSelection(-1); break;
+          case "Enter": activate(); break;
+          case "Delete":
+          case "Backspace":
+            ev.preventDefault();
+            if (tab === "playlist" && selIndex !== null) send("remove", { index: selIndex });
+            break;
+          case " ": ev.preventDefault(); send("toggle-pause"); break;
+          case "/": ev.preventDefault(); searchEl.focus(); searchEl.select(); break;
+          case "Escape": if (filterText) { searchEl.value = ""; filterText = ""; render(); } break;
+          default:
+            if ((ev.metaKey || ev.ctrlKey) && (ev.key === "f" || ev.key === "F")) { ev.preventDefault(); searchEl.focus(); searchEl.select(); }
+        }
+      });
+
+      setInterval(updateProgressUI, 250);
+      render();
+      send("ui:ready");
+    })();
+  </script>
+</body>
+</html>
