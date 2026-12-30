@@ -25,6 +25,9 @@ let historyMap = {};
 let lastWindowTitle = null;
 let isShuffled = false;
 let lastPlaylistCount = null;
+let queueCount = 0;
+let lastCurrentIdx = null;
+let unshuffledTail = null;
 
 const URL_RE = /^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//;
 
@@ -299,10 +302,28 @@ function getPlaylistCount() {
   return readItems().length;
 }
 
+function resetShuffle() {
+  isShuffled = false;
+  unshuffledTail = null;
+}
+
+function applyTailOrder(startIdx, targetFilenames) {
+  const current = readItems().map((it) => it.filename);
+  for (let i = 0; i < targetFilenames.length; i++) {
+    const targetIdx = startIdx + i;
+    const foundIdx = current.indexOf(targetFilenames[i], targetIdx);
+    if (foundIdx > targetIdx) {
+      playlist.move(foundIdx, targetIdx);
+      const [moved] = current.splice(foundIdx, 1);
+      current.splice(targetIdx, 0, moved);
+    }
+  }
+}
+
 function syncShuffleState() {
   const count = getPlaylistCount();
   if (isShuffled && (count < 2 || (lastPlaylistCount !== null && count !== lastPlaylistCount))) {
-    isShuffled = false;
+    resetShuffle();
   }
   lastPlaylistCount = count;
   try {
@@ -310,9 +331,99 @@ function syncShuffleState() {
   } catch (e) {}
 }
 
+function syncQueueState(items) {
+  const ci = currentIndexOf(items);
+  const n = items.length;
+  if (ci < 0 || n < 2) {
+    queueCount = 0;
+    lastCurrentIdx = ci >= 0 ? ci : null;
+    return;
+  }
+  if (lastCurrentIdx !== null && ci !== lastCurrentIdx) {
+    const step = ci - lastCurrentIdx;
+    // Als het volgende item in de wachtrij start, krimpt de wachtrij mee;
+    // spring je erbuiten of terug, dan reset de wachtrij.
+    queueCount = (step > 0 && step <= queueCount) ? queueCount - step : 0;
+  }
+  lastCurrentIdx = ci;
+  const maxQueue = Math.max(0, n - 1 - ci);
+  if (queueCount > maxQueue) queueCount = maxQueue;
+}
+
+function enqueueItem(index, atFront) {
+  const items = readItems();
+  const n = items.length;
+  const ci = currentIndexOf(items);
+  if (ci < 0 || index < 0 || index >= n || index === ci) return;
+
+  const oldStart = ci + 1;
+  const oldEnd = Math.min(n - 1, ci + queueCount);
+  const wasInQueue = queueCount > 0 && index >= oldStart && index <= oldEnd;
+
+  // atFront = true  -> Play Next (direct na huidige video)
+  // atFront = false -> Add to Queue (direct na de rest van de wachtrij)
+  const targetSlot = atFront
+    ? ci + 1
+    : Math.min(n, ci + 1 + queueCount);
+
+  const needsMove = index !== targetSlot && index + 1 !== targetSlot;
+
+  let newCi = ci;
+  if (needsMove) {
+    const finalTo = index < targetSlot ? targetSlot - 1 : targetSlot;
+    if (index < ci) newCi--;
+    if (finalTo <= newCi) newCi++;
+  }
+
+  // Eerst status updaten zodat mpv.playlist-pos.changed geen valse reset veroorzaakt
+  lastCurrentIdx = newCi;
+  if (!wasInQueue) queueCount++;
+  queueCount = Math.min(queueCount, Math.max(0, n - 1 - newCi));
+
+  if (needsMove) {
+    resetShuffle();
+    playlist.move(index, targetSlot);
+  }
+  render();
+}
+
+function updateQueueOnMove(from, to) {
+  const items = readItems();
+  const n = items.length;
+  const ci = currentIndexOf(items);
+  if (ci < 0 || from < 0 || from >= n || to < 0 || to > n || from === to || from + 1 === to) return;
+
+  const finalTo = from < to ? to - 1 : to;
+  if (from === ci) {
+    queueCount = 0;
+    lastCurrentIdx = finalTo;
+    return;
+  }
+
+  let newCi = ci;
+  if (from < ci) newCi--;
+  if (finalTo <= newCi) newCi++;
+  lastCurrentIdx = newCi;
+
+  if (queueCount <= 0) return;
+
+  const oldStart = ci + 1;
+  const oldEnd = Math.min(n - 1, ci + queueCount);
+  const wasIn = from >= oldStart && from <= oldEnd;
+
+  if (wasIn) {
+    const stillIn = finalTo >= newCi + 1 && finalTo <= newCi + queueCount;
+    if (!stillIn) queueCount = Math.max(0, queueCount - 1);
+  } else {
+    const addedIn = finalTo >= newCi + 1 && finalTo <= newCi + queueCount;
+    if (addedIn) queueCount++;
+  }
+}
+
 function render() {
   if (!windowCreated) return;
   const items = readItems();
+  syncQueueState(items);
   updateWindowTitle(items);
   queueProbes(items); // fill in missing durations in the background
   standaloneWindow.postMessage("playlist:update", {
@@ -321,6 +432,7 @@ function render() {
     paused: isPaused(),
     loop: loopOn(),
     current: currentPlayback(items),
+    queueCount,
   });
   syncShuffleState();
 }
@@ -346,77 +458,184 @@ function setupWindow() {
   standaloneWindow.onMessage("ui:ready", () => render());
   standaloneWindow.onMessage("play", (d) => { if (d && typeof d.index === "number") playlist.play(d.index); });
   standaloneWindow.onMessage("remove", (d) => {
-      if (d && typeof d.index === "number") {
-        isShuffled = false;
-        playlist.remove(d.index);
+    if (d && typeof d.index === "number") {
+      resetShuffle();
+      const items = readItems();
+      const ci = currentIndexOf(items);
+      if (queueCount > 0 && ci >= 0) {
+        if (d.index < ci) lastCurrentIdx = ci - 1;
+        else if (d.index === ci) {
+          queueCount = Math.max(0, queueCount - 1);
+          lastCurrentIdx = ci;
+        } else if (d.index <= ci + queueCount) {
+          queueCount = Math.max(0, queueCount - 1);
+        }
       }
-    });
-    standaloneWindow.onMessage("move", (d) => {
-      if (d && typeof d.from === "number" && typeof d.to === "number" && d.from !== d.to) {
-        isShuffled = false;
-        playlist.move(d.from, d.to);
-        render();
-      }
-    });
+      playlist.remove(d.index);
+    }
+  });
+  standaloneWindow.onMessage("move", (d) => {
+    if (d && typeof d.from === "number" && typeof d.to === "number" && d.from !== d.to) {
+      if (d.from + 1 === d.to) return;
+      resetShuffle();
+      updateQueueOnMove(d.from, d.to);
+      playlist.move(d.from, d.to);
+      render();
+    }
+  });
   standaloneWindow.onMessage("next", () => playlist.playNext());
   standaloneWindow.onMessage("prev", () => playlist.playPrevious());
   standaloneWindow.onMessage("toggle-pause", () => (isPaused() ? core.resume() : core.pause()));
   standaloneWindow.onMessage("refresh", () => { refreshHistory(); render(); });
   standaloneWindow.onMessage("play-chapter", (d) => { if (d && typeof d.index === "number") playChapterAt(d.index); });
   standaloneWindow.onMessage("shuffle", () => {
-      const count = getPlaylistCount();
-      if (count < 2) {
-        isShuffled = false;
-        render();
-        return;
-      }
-      try {
-        if (isShuffled) {
-          mpv.command("playlist-unshuffle", []);
-          isShuffled = false;
-        } else {
-          mpv.command("playlist-shuffle", []);
-          isShuffled = true;
-        }
-      } catch (e) {}
+    const items = readItems();
+    const n = items.length;
+    if (n < 2) {
+      resetShuffle();
+      queueCount = 0;
+      lastCurrentIdx = null;
       render();
-    });
+      return;
+    }
+
+    const ci = currentIndexOf(items);
+    // Startpunt voor shuffle: direct NA de huidige video + eventuele wachtrij
+    const tailStart = ci >= 0 ? Math.min(n, ci + 1 + queueCount) : 0;
+    const tailFiles = items.slice(tailStart).map((it) => it.filename);
+
+    try {
+      if (!isShuffled) {
+        if (tailFiles.length < 2) {
+          render();
+          return;
+        }
+        unshuffledTail = [...tailFiles];
+
+        // Fisher-Yates shuffle alleen op het gedeelte na de wachtrij
+        const shuffledTail = [...tailFiles];
+        for (let i = shuffledTail.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [shuffledTail[i], shuffledTail[j]] = [shuffledTail[j], shuffledTail[i]];
+        }
+
+        applyTailOrder(tailStart, shuffledTail);
+        isShuffled = true;
+      } else {
+        if (unshuffledTail && unshuffledTail.length) {
+          const remaining = [...tailFiles];
+          const restored = [];
+          for (const file of unshuffledTail) {
+            const idx = remaining.indexOf(file);
+            if (idx !== -1) restored.push(remaining.splice(idx, 1)[0]);
+          }
+          restored.push(...remaining);
+          applyTailOrder(tailStart, restored);
+        }
+        resetShuffle();
+      }
+    } catch (e) {}
+    render();
+  });
   standaloneWindow.onMessage("toggle-loop", () => {
     const on = loopOn();
     try { mpv.set("loop-playlist", on ? "no" : "inf"); } catch (e) {}
     render();
   });
   standaloneWindow.onMessage("play-next", (d) => {
-      if (!d || typeof d.index !== "number") return;
-      const items = readItems();
-      const ci = currentIndexOf(items);
-      if (ci < 0 || d.index === ci) return;
-      isShuffled = false;
-      playlist.move(d.index, ci + 1);
-      render();
-    });
-    standaloneWindow.onMessage("remove-others", () => {
-      const items = readItems();
-      const others = items.filter((it) => !it.isCurrent).map((it) => it.index);
-      if (others.length) {
-        isShuffled = false;
-        playlist.remove(others);
+    if (!d || typeof d.index !== "number") return;
+    enqueueItem(d.index, true);
+  });
+  standaloneWindow.onMessage("add-to-queue", (d) => {
+    if (!d || typeof d.index !== "number") return;
+    enqueueItem(d.index, false);
+  });
+  standaloneWindow.onMessage("remove-others", () => {
+    const items = readItems();
+    const others = items.filter((it) => !it.isCurrent).map((it) => it.index);
+    if (others.length) {
+      resetShuffle();
+      queueCount = 0;
+      lastCurrentIdx = 0;
+      playlist.remove(others);
+    }
+    render();
+  });
+  standaloneWindow.onMessage("add-files", () => {
+    let p = null;
+    try { p = utils.chooseFile("Add to Playlist", { chooseDir: false }); } catch (e) { return; }
+    const add = (res) => {
+      const ok = typeof res === "string" ? res.length > 0 : Array.isArray(res) && res.length > 0;
+      if (ok) {
+        resetShuffle();
+        playlist.add(res, -1);
+        render();
       }
-      render();
-    });
-    standaloneWindow.onMessage("add-files", () => {
-      let p = null;
-      try { p = utils.chooseFile("Add to Playlist", { chooseDir: false }); } catch (e) { return; }
-      const add = (res) => {
-        const ok = typeof res === "string" ? res.length > 0 : Array.isArray(res) && res.length > 0;
-        if (ok) {
-          isShuffled = false;
-          playlist.add(res, -1);
-          render();
+    };
+    if (p && typeof p.then === "function") p.then(add);
+    else if (p) add(p);
+  });
+  standaloneWindow.onMessage("add-url", (d) => {
+      const raw = d && typeof d.url === "string" ? d.url.trim() : "";
+      if (!raw) return;
+
+      resetShuffle();
+
+      const beforeFiles = readItems().map((it) => it.filename);
+      const beforeLen = beforeFiles.length;
+
+      try {
+        playlist.add(raw, -1);
+      } catch (e) {
+        try { mpv.command("loadfile", [raw, "append"]); } catch (e2) {}
+      }
+
+      let attempts = 0;
+      const tryEnqueue = () => {
+        attempts++;
+        const items = readItems();
+        const ci = currentIndexOf(items);
+
+        // Vind het NIEUWE item (niet al in beforeFiles, of achteraan toegevoegd)
+        let addedIdx = -1;
+        for (let i = items.length - 1; i >= beforeLen; i--) {
+          if (items[i].filename === raw) { addedIdx = i; break; }
         }
+        if (addedIdx < 0 && items.length > beforeLen) {
+          addedIdx = items.length - 1;
+        }
+
+        if (addedIdx < 0) {
+          if (attempts < 10) setTimeout(tryEnqueue, 100);
+          else render();
+          return;
+        }
+
+        if (ci < 0 || addedIdx === ci) {
+          render();
+          return;
+        }
+
+        // Doelpositie: direct na de huidige wachtrij
+        const targetSlot = Math.min(items.length, ci + 1 + queueCount);
+        const finalTo = addedIdx < targetSlot ? targetSlot - 1 : targetSlot;
+
+        if (addedIdx !== finalTo) {
+          let newCi = ci;
+          if (addedIdx < ci) newCi--;
+          if (finalTo <= newCi) newCi++;
+
+          lastCurrentIdx = newCi;
+          queueCount = Math.min(queueCount + 1, Math.max(0, items.length - 1 - newCi));
+          playlist.move(addedIdx, targetSlot);
+        } else {
+          queueCount = Math.min(queueCount + 1, Math.max(0, items.length - 1 - ci));
+        }
+
+        render();
       };
-      if (p && typeof p.then === "function") p.then(add);
-      else if (p) add(p);
+
+      setTimeout(tryEnqueue, 120);
     });
 
   standaloneWindow.onMessage("reveal", (d) => {

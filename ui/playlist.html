@@ -82,6 +82,24 @@
       font-size: 12px; outline: none;
     }
     #search::placeholder { color: var(--text-dim); }
+    #urlbar {
+      flex: 0 0 auto; display: none; align-items: center; gap: 6px;
+      padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--chrome-bg);
+    }
+    #urlbar.open { display: flex; }
+    #urlinput {
+      flex: 1 1 auto; height: 24px; padding: 0 9px;
+      border: none; border-radius: 6px; background: var(--field-bg); color: var(--text);
+      font-size: 12px; outline: none;
+    }
+    #urlinput::placeholder { color: var(--text-dim); }
+    #urladd {
+      flex: 0 0 auto; height: 24px; padding: 0 10px;
+      border: none; border-radius: 6px; background: var(--accent); color: var(--accent-fg);
+      font-size: 12px; font-weight: 500; cursor: default;
+    }
+    #urladd:active { opacity: 0.75; }
+
 
     .listview { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 4px 0; display: none; }
     .listview.on { display: block; }
@@ -92,11 +110,14 @@
       border-top: 1px solid transparent; border-bottom: 1px solid transparent;
     }
     .row:hover { background: var(--row-hover); }
+    .row.queued { background: rgba(10, 132, 255, 0.08); }
+    .row.queued:hover { background: rgba(10, 132, 255, 0.14); }
     .row.current { background: var(--accent); color: var(--accent-fg); }
     .row.current .num, .row.current .name, .row.current .time { color: var(--accent-fg); }
     .row.selected { box-shadow: inset 0 0 0 2px rgba(10, 132, 255, 0.85); border-radius: 4px; }
     .row.current.selected { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.9); }
     .row.dragging { opacity: 0.4; }
+    .row.queue-end { border-bottom-color: var(--accent); }
     .row.drop-before { border-top-color: var(--accent); }
     .row.drop-after { border-bottom-color: var(--accent); }
 
@@ -146,12 +167,18 @@
     <button class="tbtn pl-only" id="shuffle" title="Shuffle"></button>
     <button class="tbtn pl-only" id="loop" title="Loop playlist"></button>
     <button class="tbtn pl-only" id="add" title="Add files…"></button>
+    <button class="tbtn pl-only" id="addurl" title="Add URL…"></button>
     <span id="count"></span>
     <button class="tbtn" id="refresh" title="Refresh"></button>
   </div>
 
   <div id="searchbar">
     <input id="search" type="search" placeholder="Filter…  (/ to focus)" autocomplete="off" spellcheck="false" />
+  </div>
+  
+  <div id="urlbar">
+    <input id="urlinput" type="url" placeholder="Paste URL and press Enter…" autocomplete="off" spellcheck="false" />
+    <button id="urladd" type="button">Add</button>
   </div>
 
   <div id="list" class="listview on"></div>
@@ -161,6 +188,7 @@
   <div id="ctx">
     <button class="ctxitem" data-act="play">Play</button>
     <button class="ctxitem" data-act="play-next">Play Next</button>
+    <button class="ctxitem" data-act="add-to-queue">Add to Queue</button>
     <div class="ctxsep"></div>
     <button class="ctxitem" data-act="remove">Remove</button>
     <button class="ctxitem" data-act="remove-others">Remove Others</button>
@@ -186,6 +214,8 @@
         repeat:  { d: ["M17 2.5 20.5 6 17 9.5", "M20.5 6H8A4.5 4.5 0 0 0 3.5 10.5V12",
                        "M7 21.5 3.5 18 7 14.5", "M3.5 18H16a4.5 4.5 0 0 0 4.5-4.5V12"] },
         plus:    { d: ["M12 5v14", "M5 12h14"] },
+        link:    { d: ["M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.4 4.5",
+                       "M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.4-1.4"] },
         xmark:   { d: ["M6.5 6.5l11 11", "M17.5 6.5l-11 11"] },
         refresh: { d: ["M20.5 12a8.5 8.5 0 1 1-2.6-6.1", "M20.5 3.5V9H15"] },
         globe:   { d: ["M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6Z", "M3.4 12h17.2",
@@ -215,7 +245,7 @@
       }
       function setIcon(el, name, size) { el.textContent = ""; el.appendChild(svgIcon(name, size)); }
 
-      var state = { items: [], chapters: [], paused: false, loop: false, current: null };
+      var state = { items: [], chapters: [], paused: false, loop: false, current: null, queueCount: 0 };
       var shuffled = false;
       var tab = "playlist";
       var filterText = "";
@@ -233,6 +263,37 @@
       var shuffleBtn = document.getElementById("shuffle");
       var searchEl = document.getElementById("search");
       var ctxEl = document.getElementById("ctx");
+      
+      var addUrlBtn = document.getElementById("addurl");
+      var urlBarEl = document.getElementById("urlbar");
+      var urlInputEl = document.getElementById("urlinput");
+      var urlAddConfirmBtn = document.getElementById("urladd");
+      setIcon(addUrlBtn, "link");
+
+      function closeUrlBar() {
+        urlBarEl.classList.remove("open");
+        addUrlBtn.classList.remove("active");
+        urlInputEl.value = "";
+      }
+      function submitUrl() {
+        var u = urlInputEl.value.trim();
+        if (!u) return;
+        send("add-url", { url: u });
+        closeUrlBar();
+      }
+
+      addUrlBtn.addEventListener("click", function () {
+        var open = urlBarEl.classList.toggle("open");
+        addUrlBtn.classList.toggle("active", open);
+        if (open) { urlInputEl.focus(); urlInputEl.select(); }
+        else { urlInputEl.value = ""; }
+      });
+      urlAddConfirmBtn.addEventListener("click", submitUrl);
+      urlInputEl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); submitUrl(); }
+        else if (ev.key === "Escape") { ev.preventDefault(); closeUrlBar(); }
+      });
+
 
       setIcon(document.getElementById("prev"), "prev");
       setIcon(document.getElementById("next"), "next");
@@ -341,10 +402,22 @@
         var canDrag = !filterText;
         ensureSelection(visible);
 
+        var curIdx = -1;
+        for (var k = 0; k < all.length; k++) {
+          if (all[k].isCurrent) { curIdx = all[k].index; break; }
+        }
+        var qCount = state.queueCount || 0;
+        var qEnd = (curIdx >= 0 && qCount > 0) ? Math.min(all.length - 1, curIdx + qCount) : -1;
+
         var frag = document.createDocumentFragment();
         visible.forEach(function (item) {
+          var inQueue = curIdx >= 0 && qCount > 0 && item.index > curIdx && item.index <= qEnd;
           var row = document.createElement("div");
-          row.className = "row" + (item.isCurrent ? " current" : "") + (item.index === selIndex ? " selected" : "");
+          row.className = "row"
+            + (item.isCurrent ? " current" : "")
+            + (item.index === selIndex ? " selected" : "")
+            + (inQueue ? " queued" : "")
+            + (inQueue && !filterText && item.index === qEnd ? " queue-end" : "");
           if (canDrag) row.setAttribute("draggable", "true");
           row.dataset.index = String(item.index);
 
@@ -519,6 +592,7 @@
         if (!act || ctxIndex === null) return;
         if (act === "play") send("play", { index: ctxIndex });
         else if (act === "play-next") send("play-next", { index: ctxIndex });
+        else if (act === "add-to-queue") send("add-to-queue", { index: ctxIndex });
         else if (act === "remove") send("remove", { index: ctxIndex });
         else if (act === "remove-others") send("remove-others", {});
         else if (act === "reveal") send("reveal", { index: ctxIndex });
@@ -541,8 +615,9 @@
 
       // ---- messages ----
       bridge.onMessage("playlist:update", function (data) {
-        state = data || { items: [], chapters: [], paused: false, loop: false, current: null };
+        state = data || { items: [], chapters: [], paused: false, loop: false, current: null, queueCount: 0 };
         if (!state.chapters) state.chapters = [];
+        if (typeof state.queueCount !== "number") state.queueCount = 0;
         if (state.current) { state.current.paused = state.paused; setCurrent(state.current); }
         else cur = null;
         render();
@@ -580,7 +655,7 @@
 
       // ---- keyboard navigation ----
       document.addEventListener("keydown", function (ev) {
-        if (document.activeElement === searchEl) return;
+        if (document.activeElement === searchEl || document.activeElement === urlInputEl) return;
         if (ctxEl.style.display === "block" && ev.key === "Escape") { closeCtx(); return; }
         switch (ev.key) {
           case "ArrowDown": ev.preventDefault(); moveSelection(1); break;
