@@ -3,8 +3,8 @@
   "author": {
     "name": "Mariano Abad (fxd0h) ---remix by rvmeensel"
   },
-  "identifier": "itstharemixxx",
-  "version": "2.0.0",
+  "identifier": "com.rvmeensel.detached-playlist-remix",
+  "version": "2.0.1",
   "description": "Show the playlist in a separate, floating window detached from the video. Useful for multi display and home cinema setups.---remixed for personal use",
   "entry": "main.js",
   "preferencesPage": "pref.html",
