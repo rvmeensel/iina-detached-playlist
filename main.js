@@ -23,6 +23,8 @@ let windowCreated = false;
 let autoOpen = false;
 let historyMap = {};
 let lastWindowTitle = null;
+let isShuffled = false;
+let lastPlaylistCount = null;
 
 const URL_RE = /^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//;
 
@@ -289,6 +291,25 @@ function updateWindowTitle(items) {
   }
 }
 
+function getPlaylistCount() {
+  try {
+    const c = mpv.getNumber("playlist-count");
+    if (typeof c === "number" && isFinite(c)) return c;
+  } catch (e) {}
+  return readItems().length;
+}
+
+function syncShuffleState() {
+  const count = getPlaylistCount();
+  if (isShuffled && (count < 2 || (lastPlaylistCount !== null && count !== lastPlaylistCount))) {
+    isShuffled = false;
+  }
+  lastPlaylistCount = count;
+  try {
+    standaloneWindow.postMessage("shuffleState", { isShuffled });
+  } catch (e) {}
+}
+
 function render() {
   if (!windowCreated) return;
   const items = readItems();
@@ -301,6 +322,7 @@ function render() {
     loop: loopOn(),
     current: currentPlayback(items),
   });
+  syncShuffleState();
 }
 
 function pushProgress() {
@@ -323,51 +345,80 @@ function setupWindow() {
 
   standaloneWindow.onMessage("ui:ready", () => render());
   standaloneWindow.onMessage("play", (d) => { if (d && typeof d.index === "number") playlist.play(d.index); });
-  standaloneWindow.onMessage("remove", (d) => { if (d && typeof d.index === "number") playlist.remove(d.index); });
-  standaloneWindow.onMessage("move", (d) => {
-    if (d && typeof d.from === "number" && typeof d.to === "number" && d.from !== d.to) {
-      playlist.move(d.from, d.to); render();
-    }
-  });
+  standaloneWindow.onMessage("remove", (d) => {
+      if (d && typeof d.index === "number") {
+        isShuffled = false;
+        playlist.remove(d.index);
+      }
+    });
+    standaloneWindow.onMessage("move", (d) => {
+      if (d && typeof d.from === "number" && typeof d.to === "number" && d.from !== d.to) {
+        isShuffled = false;
+        playlist.move(d.from, d.to);
+        render();
+      }
+    });
   standaloneWindow.onMessage("next", () => playlist.playNext());
   standaloneWindow.onMessage("prev", () => playlist.playPrevious());
   standaloneWindow.onMessage("toggle-pause", () => (isPaused() ? core.resume() : core.pause()));
   standaloneWindow.onMessage("refresh", () => { refreshHistory(); render(); });
   standaloneWindow.onMessage("play-chapter", (d) => { if (d && typeof d.index === "number") playChapterAt(d.index); });
-
   standaloneWindow.onMessage("shuffle", () => {
-    try { mpv.command("playlist-shuffle", []); } catch (e) {}
-    render();
-  });
+      const count = getPlaylistCount();
+      if (count < 2) {
+        isShuffled = false;
+        render();
+        return;
+      }
+      try {
+        if (isShuffled) {
+          mpv.command("playlist-unshuffle", []);
+          isShuffled = false;
+        } else {
+          mpv.command("playlist-shuffle", []);
+          isShuffled = true;
+        }
+      } catch (e) {}
+      render();
+    });
   standaloneWindow.onMessage("toggle-loop", () => {
     const on = loopOn();
     try { mpv.set("loop-playlist", on ? "no" : "inf"); } catch (e) {}
     render();
   });
   standaloneWindow.onMessage("play-next", (d) => {
-    if (!d || typeof d.index !== "number") return;
-    const items = readItems();
-    const ci = currentIndexOf(items);
-    if (ci < 0 || d.index === ci) return;
-    playlist.move(d.index, ci + 1);
-    render();
-  });
-  standaloneWindow.onMessage("remove-others", () => {
-    const items = readItems();
-    const others = items.filter((it) => !it.isCurrent).map((it) => it.index);
-    if (others.length) playlist.remove(others);
-    render();
-  });
-  standaloneWindow.onMessage("add-files", () => {
-    let p = null;
-    try { p = utils.chooseFile("Add to Playlist", { chooseDir: false }); } catch (e) { return; }
-    const add = (res) => {
-      const ok = typeof res === "string" ? res.length > 0 : Array.isArray(res) && res.length > 0;
-      if (ok) { playlist.add(res, -1); render(); }
-    };
-    if (p && typeof p.then === "function") p.then(add);
-    else if (p) add(p);
-  });
+      if (!d || typeof d.index !== "number") return;
+      const items = readItems();
+      const ci = currentIndexOf(items);
+      if (ci < 0 || d.index === ci) return;
+      isShuffled = false;
+      playlist.move(d.index, ci + 1);
+      render();
+    });
+    standaloneWindow.onMessage("remove-others", () => {
+      const items = readItems();
+      const others = items.filter((it) => !it.isCurrent).map((it) => it.index);
+      if (others.length) {
+        isShuffled = false;
+        playlist.remove(others);
+      }
+      render();
+    });
+    standaloneWindow.onMessage("add-files", () => {
+      let p = null;
+      try { p = utils.chooseFile("Add to Playlist", { chooseDir: false }); } catch (e) { return; }
+      const add = (res) => {
+        const ok = typeof res === "string" ? res.length > 0 : Array.isArray(res) && res.length > 0;
+        if (ok) {
+          isShuffled = false;
+          playlist.add(res, -1);
+          render();
+        }
+      };
+      if (p && typeof p.then === "function") p.then(add);
+      else if (p) add(p);
+    });
+
   standaloneWindow.onMessage("reveal", (d) => {
     // "Reveal in Finder" is not exposed; open the ENCLOSING FOLDER instead
     // (utils.open on a file opens it in the default app, so we pass the dir).
@@ -403,7 +454,7 @@ try { autoOpen = !!preferences.get("autoOpenDetachedPlaylist"); } catch (e) { au
 loadDurCache();
 refreshHistory();
 
-menu.addItem(menu.item("Detached Playlist Window", toggleWindow, { keyBinding: "Meta+Alt+p" }));
+menu.addItem(menu.item("Detached Playlist Window", toggleWindow, { keyBinding: "Alt+p" }));
 
 event.on("iina.file-loaded", onFileLoaded);
 event.on("mpv.playlist-pos.changed", render);

@@ -216,6 +216,7 @@
       function setIcon(el, name, size) { el.textContent = ""; el.appendChild(svgIcon(name, size)); }
 
       var state = { items: [], chapters: [], paused: false, loop: false, current: null };
+      var shuffled = false;
       var tab = "playlist";
       var filterText = "";
       var selIndex = null;
@@ -229,12 +230,13 @@
       var countEl = document.getElementById("count");
       var playPauseBtn = document.getElementById("playpause");
       var loopBtn = document.getElementById("loop");
+      var shuffleBtn = document.getElementById("shuffle");
       var searchEl = document.getElementById("search");
       var ctxEl = document.getElementById("ctx");
 
       setIcon(document.getElementById("prev"), "prev");
       setIcon(document.getElementById("next"), "next");
-      setIcon(document.getElementById("shuffle"), "shuffle");
+      setIcon(shuffleBtn, "shuffle");
       setIcon(loopBtn, "repeat");
       setIcon(document.getElementById("add"), "plus");
       setIcon(document.getElementById("refresh"), "refresh");
@@ -458,6 +460,8 @@
 
       function render() {
         loopBtn.classList.toggle("active", !!state.loop);
+        shuffleBtn.classList.toggle("active", shuffled);
+        shuffleBtn.title = shuffled ? "Unshuffle" : "Shuffle";
         setIcon(playPauseBtn, state.paused ? "play" : "pause");
         playPauseBtn.title = state.paused ? "Play" : "Pause";
 
@@ -544,6 +548,12 @@
         render();
       });
       bridge.onMessage("progress", function (data) { if (data) setCurrent(data); updateProgressUI(); });
+      bridge.onMessage("shuffleState", function (data) {
+        shuffled = !!(data && data.isShuffled);
+        shuffleBtn.classList.toggle("active", shuffled);
+        shuffleBtn.title = shuffled ? "Unshuffle" : "Shuffle";
+      });
+
 
       // ---- toolbar ----
       document.getElementById("prev").addEventListener("click", function () { send("prev"); });
