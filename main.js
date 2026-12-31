@@ -1,28 +1,26 @@
 //
-// Detached Playlist plugin for IINA (entry script)
+// Detached Playlist remix for IINA (sidebar entry script)
 //
-// A separate, floating playlist window detached from the video window, aiming to
-// match what IINA's embedded sidebar shows: a Playlist tab AND a Chapters tab,
-// with a duration on every row.
+// Runs inside IINA's plugin sidebar (requires "sidebarTab" in Info.json),
+// keeping Playlist + Chapters tabs, durations, search, URL-add, queue and
+// tail-preserving shuffle.
 //
-// Data sources (plugin-only, verified against IINA source):
+// Data sources (plugin-only):
 //   * item list      -> iina.mpv.getNative("playlist")   (works while idle)
 //   * mutations      -> iina.playlist.play/remove/move/add/playNext/playPrevious
-//   * shuffle / loop -> iina.mpv.command("playlist-shuffle") / set("loop-playlist")
+//   * shuffle / loop -> tail shuffle via playlist.move / mpv "loop-playlist"
 //   * chapters       -> iina.core.getChapters() + playChapter (mpv "chapter" fallback)
 //   * current time   -> iina.core.status.duration/position (live)
 //   * DURATIONS      -> 3-tier: playback history -> persistent probe cache ->
-//                       background probe with /usr/bin/mdls (Spotlight metadata,
-//                       built into macOS). IINA's own duration cache is private,
-//                       so this is how we get a duration for files never played.
+//                       background probe with /usr/bin/mdls + ffprobe fallback.
 
 /* global iina */
-const { core, menu, event, playlist, mpv, standaloneWindow, preferences, utils } = iina;
+const { core, menu, event, playlist, mpv, sidebar, preferences, utils } = iina;
 
-let windowCreated = false;
+let sidebarLoaded = false;
+let sidebarReady = false;
 let autoOpen = false;
 let historyMap = {};
-let lastWindowTitle = null;
 let isShuffled = false;
 let lastPlaylistCount = null;
 let queueCount = 0;
@@ -37,13 +35,10 @@ const URL_RE = /^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//;
 
 let durCache = {};
 let probeQueue = [];
-let probing = {}; // paths currently in flight (not yet in durCache, not in the queue)
+let probing = {};
 let probeActive = 0;
 const PROBE_MAX = 3;
 
-// The cache is keyed by a hash of the path, never the path itself, so the
-// preferences file does not end up holding a readable list of what you played.
-// FNV-1a with two seeds, combined into 64 bits.
 function hashPath(p) {
   let h1 = 0x811c9dc5, h2 = 0xc2b2ae35;
   for (let i = 0; i < p.length; i++) {
@@ -59,8 +54,6 @@ function loadDurCache() {
     const raw = preferences.get("durationCache");
     if (typeof raw !== "string" || !raw) return;
     const obj = JSON.parse(raw) || {};
-    // Builds before 1.0 stored absolute paths as keys. Drop those so an old
-    // cache stops keeping a readable record around.
     let clean = {}, migrated = false;
     for (const k in obj) {
       if (k.indexOf("/") >= 0) { migrated = true; continue; }
@@ -70,6 +63,7 @@ function loadDurCache() {
     if (migrated) saveDurCache();
   } catch (e) { durCache = {}; }
 }
+
 function saveDurCache() {
   try {
     preferences.set("durationCache", JSON.stringify(durCache));
@@ -77,13 +71,11 @@ function saveDurCache() {
   } catch (e) {}
 }
 
-// ffprobe is only used as a fallback (Spotlight does not index .mkv duration).
-// exec() needs an ABSOLUTE path for binaries outside IINA's bundle.
 const FFPROBE_PATHS = ["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"];
 
 function parseSeconds(r) {
   if (!r || typeof r.stdout !== "string") return 0;
-  const f = parseFloat(String(r.stdout).trim()); // "(null)" -> NaN
+  const f = parseFloat(String(r.stdout).trim());
   return isFinite(f) && f > 0 ? f : 0;
 }
 
@@ -96,7 +88,7 @@ function probeNext() {
   const done = (secs) => {
     probeActive--;
     delete probing[path];
-    durCache[hashPath(path)] = secs > 0 ? secs : 0; // remember failures too (0) so we dont re-probe
+    durCache[hashPath(path)] = secs > 0 ? secs : 0;
     if (probeQueue.length) probeNext();
     if (probeActive === 0 && probeQueue.length === 0) { saveDurCache(); render(); }
   };
@@ -108,7 +100,6 @@ function probeNext() {
     else onResult(0);
   };
 
-  // Fallback chain: try each ffprobe location until one yields a duration.
   const tryFfprobe = (i) => {
     if (i >= FFPROBE_PATHS.length) return done(0);
     run(FFPROBE_PATHS[i],
@@ -116,7 +107,6 @@ function probeNext() {
       (v) => (v > 0 ? done(v) : tryFfprobe(i + 1)));
   };
 
-  // mdls ships with macOS; -raw prints just the value (or "(null)").
   run("/usr/bin/mdls", ["-name", "kMDItemDurationSeconds", "-raw", path],
     (v) => (v > 0 ? done(v) : tryFfprobe(0)));
 }
@@ -128,7 +118,7 @@ function queueProbes(items) {
     const path = it.filename;
     if (!path) return;
     if (Object.prototype.hasOwnProperty.call(durCache, hashPath(path))) return;
-    if (probing[path]) return; // already being probed right now
+    if (probing[path]) return;
     if (probeQueue.indexOf(path) >= 0) return;
     probeQueue.push(path);
     queued = true;
@@ -137,7 +127,7 @@ function queueProbes(items) {
 }
 
 // ---------------------------------------------------------------------------
-// Playback history (duration/progress for previously-played files)
+// Playback history
 // ---------------------------------------------------------------------------
 
 function urlToKey(u) {
@@ -173,23 +163,6 @@ function lookupHistory(filename) {
 // ---------------------------------------------------------------------------
 // Reading state
 // ---------------------------------------------------------------------------
-
-function baseName(path) {
-  if (!path) return "";
-  let p = String(path).split(/[?#]/)[0];
-  const parts = p.split("/");
-  let last = parts[parts.length - 1] || p;
-  try { last = decodeURIComponent(last); } catch (e) {}
-  return last;
-}
-function stripExt(s) { return String(s).replace(/\.[^.\/\\ ]{1,8}$/, ""); }
-function nameOf(item) {
-  let b;
-  if (item.title && String(item.title).trim()) b = item.title;
-  else if (item.isNetwork) b = item.filename;
-  else b = baseName(item.filename);
-  return stripExt(b) || item.filename || "Untitled";
-}
 
 function readItems() {
   let raw = null;
@@ -227,7 +200,7 @@ function readItems() {
 }
 
 // ---------------------------------------------------------------------------
-// Chapters (mirrors IINA's embedded Chapters tab: title + "start -> end")
+// Chapters
 // ---------------------------------------------------------------------------
 
 function readChapters() {
@@ -262,6 +235,8 @@ function playChapterAt(i) {
 }
 
 // ---------------------------------------------------------------------------
+// Queue & shuffle helpers
+// ---------------------------------------------------------------------------
 
 function isPaused() {
   try { return !!core.status.paused; } catch (e) { return false; }
@@ -283,15 +258,6 @@ function currentPlayback(items) {
   try { duration = Number(core.status.duration) || 0; } catch (e) {}
   try { position = Number(core.status.position) || 0; } catch (e) {}
   return { index: ci, duration, position };
-}
-
-function updateWindowTitle(items) {
-  const ci = currentIndexOf(items);
-  const title = ci >= 0 ? nameOf(items[ci]) : "Playlist";
-  if (title !== lastWindowTitle) {
-    lastWindowTitle = title;
-    try { standaloneWindow.setProperty({ title }); } catch (e) {}
-  }
 }
 
 function getPlaylistCount() {
@@ -326,8 +292,9 @@ function syncShuffleState() {
     resetShuffle();
   }
   lastPlaylistCount = count;
+  if (!sidebarReady) return;
   try {
-    standaloneWindow.postMessage("shuffleState", { isShuffled });
+    sidebar.postMessage("shuffleState", { isShuffled });
   } catch (e) {}
 }
 
@@ -341,8 +308,6 @@ function syncQueueState(items) {
   }
   if (lastCurrentIdx !== null && ci !== lastCurrentIdx) {
     const step = ci - lastCurrentIdx;
-    // Als het volgende item in de wachtrij start, krimpt de wachtrij mee;
-    // spring je erbuiten of terug, dan reset de wachtrij.
     queueCount = (step > 0 && step <= queueCount) ? queueCount - step : 0;
   }
   lastCurrentIdx = ci;
@@ -360,8 +325,6 @@ function enqueueItem(index, atFront) {
   const oldEnd = Math.min(n - 1, ci + queueCount);
   const wasInQueue = queueCount > 0 && index >= oldStart && index <= oldEnd;
 
-  // atFront = true  -> Play Next (direct na huidige video)
-  // atFront = false -> Add to Queue (direct na de rest van de wachtrij)
   const targetSlot = atFront
     ? ci + 1
     : Math.min(n, ci + 1 + queueCount);
@@ -375,7 +338,6 @@ function enqueueItem(index, atFront) {
     if (finalTo <= newCi) newCi++;
   }
 
-  // Eerst status updaten zodat mpv.playlist-pos.changed geen valse reset veroorzaakt
   lastCurrentIdx = newCi;
   if (!wasInQueue) queueCount++;
   queueCount = Math.min(queueCount, Math.max(0, n - 1 - newCi));
@@ -421,43 +383,51 @@ function updateQueueOnMove(from, to) {
 }
 
 function render() {
-  if (!windowCreated) return;
+  if (!sidebarReady) return;
   const items = readItems();
   syncQueueState(items);
-  updateWindowTitle(items);
-  queueProbes(items); // fill in missing durations in the background
-  standaloneWindow.postMessage("playlist:update", {
-    items,
-    chapters: readChapters(),
-    paused: isPaused(),
-    loop: loopOn(),
-    current: currentPlayback(items),
-    queueCount,
-  });
+  queueProbes(items);
+  try {
+    sidebar.postMessage("playlist:update", {
+      items,
+      chapters: readChapters(),
+      paused: isPaused(),
+      loop: loopOn(),
+      current: currentPlayback(items),
+      queueCount,
+    });
+  } catch (e) {}
   syncShuffleState();
 }
 
 function pushProgress() {
-  if (!windowCreated) return;
+  if (!sidebarReady) return;
   const items = readItems();
   const cur = currentPlayback(items);
   if (!cur) return;
-  standaloneWindow.postMessage("progress", {
-    index: cur.index, duration: cur.duration, position: cur.position, paused: isPaused(),
-  });
+  try {
+    sidebar.postMessage("progress", {
+      index: cur.index, duration: cur.duration, position: cur.position, paused: isPaused(),
+    });
+  } catch (e) {}
 }
 
 // ---------------------------------------------------------------------------
-// Window lifecycle
+// Sidebar lifecycle
 // ---------------------------------------------------------------------------
 
-function setupWindow() {
-  standaloneWindow.loadFile("ui/playlist.html");
-  windowCreated = true;
+function setupSidebar() {
+  if (sidebarLoaded) return;
+  sidebarLoaded = true;
 
-  standaloneWindow.onMessage("ui:ready", () => render());
-  standaloneWindow.onMessage("play", (d) => { if (d && typeof d.index === "number") playlist.play(d.index); });
-  standaloneWindow.onMessage("remove", (d) => {
+  sidebar.loadFile("ui/playlist.html");
+
+  sidebar.onMessage("ui:ready", () => {
+    sidebarReady = true;
+    render();
+  });
+  sidebar.onMessage("play", (d) => { if (d && typeof d.index === "number") playlist.play(d.index); });
+  sidebar.onMessage("remove", (d) => {
     if (d && typeof d.index === "number") {
       resetShuffle();
       const items = readItems();
@@ -474,7 +444,7 @@ function setupWindow() {
       playlist.remove(d.index);
     }
   });
-  standaloneWindow.onMessage("move", (d) => {
+  sidebar.onMessage("move", (d) => {
     if (d && typeof d.from === "number" && typeof d.to === "number" && d.from !== d.to) {
       if (d.from + 1 === d.to) return;
       resetShuffle();
@@ -483,74 +453,117 @@ function setupWindow() {
       render();
     }
   });
-  standaloneWindow.onMessage("next", () => playlist.playNext());
-  standaloneWindow.onMessage("prev", () => playlist.playPrevious());
-  standaloneWindow.onMessage("toggle-pause", () => (isPaused() ? core.resume() : core.pause()));
-  standaloneWindow.onMessage("refresh", () => { refreshHistory(); render(); });
-  standaloneWindow.onMessage("play-chapter", (d) => { if (d && typeof d.index === "number") playChapterAt(d.index); });
-  standaloneWindow.onMessage("shuffle", () => {
-    const items = readItems();
-    const n = items.length;
-    if (n < 2) {
-      resetShuffle();
-      queueCount = 0;
-      lastCurrentIdx = null;
-      render();
-      return;
-    }
-
-    const ci = currentIndexOf(items);
-    // Startpunt voor shuffle: direct NA de huidige video + eventuele wachtrij
-    const tailStart = ci >= 0 ? Math.min(n, ci + 1 + queueCount) : 0;
-    const tailFiles = items.slice(tailStart).map((it) => it.filename);
-
-    try {
-      if (!isShuffled) {
-        if (tailFiles.length < 2) {
-          render();
-          return;
-        }
-        unshuffledTail = [...tailFiles];
-
-        // Fisher-Yates shuffle alleen op het gedeelte na de wachtrij
-        const shuffledTail = [...tailFiles];
-        for (let i = shuffledTail.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [shuffledTail[i], shuffledTail[j]] = [shuffledTail[j], shuffledTail[i]];
-        }
-
-        applyTailOrder(tailStart, shuffledTail);
-        isShuffled = true;
-      } else {
-        if (unshuffledTail && unshuffledTail.length) {
-          const remaining = [...tailFiles];
-          const restored = [];
-          for (const file of unshuffledTail) {
-            const idx = remaining.indexOf(file);
-            if (idx !== -1) restored.push(remaining.splice(idx, 1)[0]);
-          }
-          restored.push(...remaining);
-          applyTailOrder(tailStart, restored);
-        }
+  sidebar.onMessage("toggle-pause", () => (isPaused() ? core.resume() : core.pause()));
+  sidebar.onMessage("refresh", () => { refreshHistory(); render(); });
+  sidebar.onMessage("play-chapter", (d) => { if (d && typeof d.index === "number") playChapterAt(d.index); });
+  sidebar.onMessage("shuffle", () => {
+      const items = readItems();
+      const n = items.length;
+      if (n < 2) {
         resetShuffle();
+        queueCount = 0;
+        lastCurrentIdx = null;
+        render();
+        return;
       }
-    } catch (e) {}
-    render();
-  });
-  standaloneWindow.onMessage("toggle-loop", () => {
+
+      const ci = currentIndexOf(items);
+      const qCount = ci >= 0 ? Math.min(queueCount, Math.max(0, n - 1 - ci)) : 0;
+      const queueFiles = qCount > 0
+        ? items.slice(ci + 1, ci + 1 + qCount).map((it) => it.filename)
+        : [];
+
+      try {
+        if (!isShuffled) {
+          // 1 enkele native call in mpv i.p.v. N keer playlist.move()
+          mpv.command("playlist-shuffle", []);
+
+          // Alleen huidige video + wachtrij terug vooraan zetten (1 + qCount moves)
+          const after = readItems();
+          const files = after.map((it) => it.filename);
+          const newCi = currentIndexOf(after);
+
+          if (newCi > 0) {
+            playlist.move(newCi, 0);
+            const [cur] = files.splice(newCi, 1);
+            files.splice(0, 0, cur);
+          }
+
+          let placed = 0;
+          if (newCi >= 0) {
+            for (const qFile of queueFiles) {
+              const targetIdx = 1 + placed;
+              const foundIdx = files.indexOf(qFile, targetIdx);
+              if (foundIdx === -1) continue;
+              if (foundIdx > targetIdx) {
+                playlist.move(foundIdx, targetIdx);
+                const [moved] = files.splice(foundIdx, 1);
+                files.splice(targetIdx, 0, moved);
+              }
+              placed++;
+            }
+          }
+
+          lastCurrentIdx = newCi >= 0 ? 0 : null;
+          queueCount = placed;
+          isShuffled = true;
+        } else {
+          // 1 enkele native call om de vorige shuffle terug te draaien
+          mpv.command("playlist-unshuffle", []);
+
+          // Eventuele wachtrij terug direct achter de huidige video zetten
+          if (queueFiles.length > 0) {
+            const after = readItems();
+            const files = after.map((it) => it.filename);
+            let newCi = currentIndexOf(after);
+
+            if (newCi >= 0) {
+              let placed = 0;
+              for (const qFile of queueFiles) {
+                const targetSlot = newCi + 1 + placed;
+                let foundIdx = files.indexOf(qFile, targetSlot);
+                if (foundIdx === -1) {
+                  foundIdx = files.slice(0, newCi).indexOf(qFile);
+                }
+                if (foundIdx === -1) continue;
+
+                if (foundIdx < newCi) {
+                  playlist.move(foundIdx, targetSlot);
+                  const [moved] = files.splice(foundIdx, 1);
+                  files.splice(targetSlot - 1, 0, moved);
+                  newCi--;
+                } else if (foundIdx > targetSlot) {
+                  playlist.move(foundIdx, targetSlot);
+                  const [moved] = files.splice(foundIdx, 1);
+                  files.splice(targetSlot, 0, moved);
+                }
+                placed++;
+              }
+              lastCurrentIdx = newCi;
+              queueCount = placed;
+            }
+          }
+
+          resetShuffle();
+        }
+      } catch (e) {}
+
+      render();
+    });
+  sidebar.onMessage("toggle-loop", () => {
     const on = loopOn();
     try { mpv.set("loop-playlist", on ? "no" : "inf"); } catch (e) {}
     render();
   });
-  standaloneWindow.onMessage("play-next", (d) => {
+  sidebar.onMessage("play-next", (d) => {
     if (!d || typeof d.index !== "number") return;
     enqueueItem(d.index, true);
   });
-  standaloneWindow.onMessage("add-to-queue", (d) => {
+  sidebar.onMessage("add-to-queue", (d) => {
     if (!d || typeof d.index !== "number") return;
     enqueueItem(d.index, false);
   });
-  standaloneWindow.onMessage("remove-others", () => {
+  sidebar.onMessage("remove-others", () => {
     const items = readItems();
     const others = items.filter((it) => !it.isCurrent).map((it) => it.index);
     if (others.length) {
@@ -561,7 +574,7 @@ function setupWindow() {
     }
     render();
   });
-  standaloneWindow.onMessage("add-files", () => {
+  sidebar.onMessage("add-files", () => {
     let p = null;
     try { p = utils.chooseFile("Add to Playlist", { chooseDir: false }); } catch (e) { return; }
     const add = (res) => {
@@ -575,72 +588,67 @@ function setupWindow() {
     if (p && typeof p.then === "function") p.then(add);
     else if (p) add(p);
   });
-  standaloneWindow.onMessage("add-url", (d) => {
-      const raw = d && typeof d.url === "string" ? d.url.trim() : "";
-      if (!raw) return;
+  sidebar.onMessage("add-url", (d) => {
+    const raw = d && typeof d.url === "string" ? d.url.trim() : "";
+    if (!raw) return;
 
-      resetShuffle();
+    resetShuffle();
 
-      const beforeFiles = readItems().map((it) => it.filename);
-      const beforeLen = beforeFiles.length;
+    const beforeFiles = readItems().map((it) => it.filename);
+    const beforeLen = beforeFiles.length;
 
-      try {
-        playlist.add(raw, -1);
-      } catch (e) {
-        try { mpv.command("loadfile", [raw, "append"]); } catch (e2) {}
+    try {
+      playlist.add(raw, -1);
+    } catch (e) {
+      try { mpv.command("loadfile", [raw, "append"]); } catch (e2) {}
+    }
+
+    let attempts = 0;
+    const tryEnqueue = () => {
+      attempts++;
+      const items = readItems();
+      const ci = currentIndexOf(items);
+
+      let addedIdx = -1;
+      for (let i = items.length - 1; i >= beforeLen; i--) {
+        if (items[i].filename === raw) { addedIdx = i; break; }
+      }
+      if (addedIdx < 0 && items.length > beforeLen) {
+        addedIdx = items.length - 1;
       }
 
-      let attempts = 0;
-      const tryEnqueue = () => {
-        attempts++;
-        const items = readItems();
-        const ci = currentIndexOf(items);
+      if (addedIdx < 0) {
+        if (attempts < 10) setTimeout(tryEnqueue, 100);
+        else render();
+        return;
+      }
 
-        // Vind het NIEUWE item (niet al in beforeFiles, of achteraan toegevoegd)
-        let addedIdx = -1;
-        for (let i = items.length - 1; i >= beforeLen; i--) {
-          if (items[i].filename === raw) { addedIdx = i; break; }
-        }
-        if (addedIdx < 0 && items.length > beforeLen) {
-          addedIdx = items.length - 1;
-        }
-
-        if (addedIdx < 0) {
-          if (attempts < 10) setTimeout(tryEnqueue, 100);
-          else render();
-          return;
-        }
-
-        if (ci < 0 || addedIdx === ci) {
-          render();
-          return;
-        }
-
-        // Doelpositie: direct na de huidige wachtrij
-        const targetSlot = Math.min(items.length, ci + 1 + queueCount);
-        const finalTo = addedIdx < targetSlot ? targetSlot - 1 : targetSlot;
-
-        if (addedIdx !== finalTo) {
-          let newCi = ci;
-          if (addedIdx < ci) newCi--;
-          if (finalTo <= newCi) newCi++;
-
-          lastCurrentIdx = newCi;
-          queueCount = Math.min(queueCount + 1, Math.max(0, items.length - 1 - newCi));
-          playlist.move(addedIdx, targetSlot);
-        } else {
-          queueCount = Math.min(queueCount + 1, Math.max(0, items.length - 1 - ci));
-        }
-
+      if (ci < 0 || addedIdx === ci) {
         render();
-      };
+        return;
+      }
 
-      setTimeout(tryEnqueue, 120);
-    });
+      const targetSlot = Math.min(items.length, ci + 1 + queueCount);
+      const finalTo = addedIdx < targetSlot ? targetSlot - 1 : targetSlot;
 
-  standaloneWindow.onMessage("reveal", (d) => {
-    // "Reveal in Finder" is not exposed; open the ENCLOSING FOLDER instead
-    // (utils.open on a file opens it in the default app, so we pass the dir).
+      if (addedIdx !== finalTo) {
+        let newCi = ci;
+        if (addedIdx < ci) newCi--;
+        if (finalTo <= newCi) newCi++;
+
+        lastCurrentIdx = newCi;
+        queueCount = Math.min(queueCount + 1, Math.max(0, items.length - 1 - newCi));
+        playlist.move(addedIdx, targetSlot);
+      } else {
+        queueCount = Math.min(queueCount + 1, Math.max(0, items.length - 1 - ci));
+      }
+
+      render();
+    };
+
+    setTimeout(tryEnqueue, 120);
+  });
+  sidebar.onMessage("reveal", (d) => {
     if (!d || typeof d.index !== "number") return;
     const it = readItems().filter((x) => x.index === d.index)[0];
     if (!it || it.isNetwork) return;
@@ -648,20 +656,20 @@ function setupWindow() {
     const dir = slash > 0 ? it.filename.slice(0, slash) : "/";
     try { utils.open(dir); } catch (e) {}
   });
-
-  standaloneWindow.setProperty({ title: "Playlist", resizable: true });
-  standaloneWindow.setFrame(380, 560, undefined, undefined);
 }
 
-function toggleWindow() {
-  if (!windowCreated) { setupWindow(); standaloneWindow.open(); return; }
-  if (standaloneWindow.isOpen()) standaloneWindow.close();
-  else { standaloneWindow.open(); render(); }
+function showSidebar() {
+  setupSidebar();
+  try {
+    if (typeof sidebar.show === "function") sidebar.show();
+  } catch (e) {}
 }
 
 function onFileLoaded() {
   refreshHistory();
-  if (autoOpen && !windowCreated) { setupWindow(); standaloneWindow.open(); }
+  if (autoOpen && sidebarLoaded && typeof sidebar.show === "function") {
+    try { sidebar.show(); } catch (e) {}
+  }
   render();
 }
 
@@ -673,8 +681,9 @@ try { autoOpen = !!preferences.get("autoOpenDetachedPlaylist"); } catch (e) { au
 loadDurCache();
 refreshHistory();
 
-menu.addItem(menu.item("Detached Playlist Window", toggleWindow, { keyBinding: "Alt+p" }));
+menu.addItem(menu.item("Show Playlist Sidebar", showSidebar, { keyBinding: "Alt+p" }));
 
+event.on("iina.window-loaded", setupSidebar);
 event.on("iina.file-loaded", onFileLoaded);
 event.on("mpv.playlist-pos.changed", render);
 event.on("mpv.playlist-count.changed", render);
