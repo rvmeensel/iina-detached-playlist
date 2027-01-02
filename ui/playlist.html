@@ -1702,6 +1702,12 @@
 
   send("ui:ready");
 })();
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        window.iina.postMessage("close");
+      }
+    });
 </script>
 </body>
 </html>

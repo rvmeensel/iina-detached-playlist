@@ -416,12 +416,35 @@ function pushProgress() {
 // ---------------------------------------------------------------------------
 
 let pendingTab = null;
+let currentTab = "playlist";
+
+function isMySidebarOpen() {
+  try {
+    const active = core.window.sidebar;
+    return typeof active === "string" && active.startsWith("plugin:");
+  } catch (e) {
+    return false;
+  }
+}
+
+function hideSidebar() {
+  try {
+    if (typeof sidebar.hide === "function") {
+      sidebar.hide();
+    } else {
+      core.window.sidebar = null;
+    }
+  } catch (e) {}
+}
 
 function openTab(tab) {
-  // Gebruik sidebar.show() als jouw IINA-versie die ondersteunt; anders geen crash
-  try {
-    if (typeof sidebar.show === "function") sidebar.show();
-  } catch (e) {}
+  if (isMySidebarOpen()) {
+    hideSidebar();
+    return;
+  }
+
+  currentTab = tab;
+  showSidebar();
 
   if (sidebarReady) {
     try {
@@ -431,6 +454,7 @@ function openTab(tab) {
     pendingTab = tab;
   }
 }
+
 
 function getShortcut(key, fallback) {
   try {
@@ -463,9 +487,9 @@ function registerMenu() {
     )
   );
 
-  try {
-    if (typeof menu.forceUpdateMenuItems === "function") menu.forceUpdateMenuItems();
-  } catch (e) {}
+    try {
+      if (typeof menu.forceUpdate === "function") menu.forceUpdate();
+    } catch (e) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -718,6 +742,7 @@ function setupSidebar() {
     const dir = slash > 0 ? it.filename.slice(0, slash) : "/";
     try { utils.open(dir); } catch (e) {}
   });
+    sidebar.onMessage("close", () => hideSidebar());
 }
 
 function showSidebar() {
@@ -745,7 +770,6 @@ try { autoOpen = !!preferences.get("autoOpenDetachedPlaylist"); } catch (e) { au
 loadDurCache();
 refreshHistory();
 
-menu.addItem(menu.item("Show Playlist Sidebar", showSidebar, { keyBinding: "Alt+p" }));
 
 event.on("iina.window-loaded", setupSidebar);
 event.on("iina.file-loaded", onFileLoaded);
