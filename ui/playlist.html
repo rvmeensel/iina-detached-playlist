@@ -779,6 +779,29 @@
     else bridge.postMessage(name, data);
   }
 
+  window.iina.onMessage("switch-tab", (d) => {
+    if (!d || !d.tab) return;
+    const target = String(d.tab).toLowerCase();
+
+    // Sluit aan op je bestaande functie als die setTab of switchTab heet:
+    if (typeof setTab === "function") {
+      setTab(target);
+      return;
+    }
+    if (typeof switchTab === "function") {
+      switchTab(target);
+      return;
+    }
+
+    // Fallback: klik automatisch de bijbehorende .tab-knop aan
+    const btn =
+      document.querySelector(`.tab[data-tab="${target}"]`) ||
+      Array.from(document.querySelectorAll(".tab")).find(
+        (el) => el.textContent.trim().toLowerCase() === target
+      );
+    if (btn) btn.click();
+  });
+  
   // ---------------------------------------------------------------------------
   // Crisp integer-sized inline SVGs
   // ---------------------------------------------------------------------------

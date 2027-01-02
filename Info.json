@@ -9,7 +9,9 @@
   "entry": "main.js",
   "preferencesPage": "pref.html",
   "preferenceDefaults": {
-    "autoOpenDetachedPlaylist": false
+    "autoOpenDetachedPlaylist": false,
+    "shortcutOpenPlaylist": "Alt+p",
+    "shortcutOpenChapters": "Alt+c"
   },
   "sidebarTab": {
     "name": "Playlist"

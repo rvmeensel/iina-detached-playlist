@@ -411,6 +411,62 @@ function pushProgress() {
     });
   } catch (e) {}
 }
+// ---------------------------------------------------------------------------
+// Shortcuts
+// ---------------------------------------------------------------------------
+
+let pendingTab = null;
+
+function openTab(tab) {
+  // Gebruik sidebar.show() als jouw IINA-versie die ondersteunt; anders geen crash
+  try {
+    if (typeof sidebar.show === "function") sidebar.show();
+  } catch (e) {}
+
+  if (sidebarReady) {
+    try {
+      sidebar.postMessage("switch-tab", { tab });
+    } catch (e) {}
+  } else {
+    pendingTab = tab;
+  }
+}
+
+function getShortcut(key, fallback) {
+  try {
+    const v = preferences.get(key);
+    if (typeof v === "string") return v.trim();
+  } catch (e) {}
+  return fallback;
+}
+
+function registerMenu() {
+  const plKey = getShortcut("shortcutOpenPlaylist", "Alt+p");
+  const chKey = getShortcut("shortcutOpenChapters", "Alt+c");
+
+  try {
+    if (typeof menu.removeAllItems === "function") menu.removeAllItems();
+  } catch (e) {}
+
+  menu.addItem(
+    menu.item(
+      "Show Playlist Tab",
+      () => openTab("playlist"),
+      plKey ? { keyBinding: plKey } : {}
+    )
+  );
+  menu.addItem(
+    menu.item(
+      "Show Chapters Tab",
+      () => openTab("chapters"),
+      chKey ? { keyBinding: chKey } : {}
+    )
+  );
+
+  try {
+    if (typeof menu.forceUpdateMenuItems === "function") menu.forceUpdateMenuItems();
+  } catch (e) {}
+}
 
 // ---------------------------------------------------------------------------
 // Sidebar lifecycle
@@ -425,6 +481,12 @@ function setupSidebar() {
   sidebar.onMessage("ui:ready", () => {
     sidebarReady = true;
     render();
+      if (pendingTab) {
+        try {
+          sidebar.postMessage("switch-tab", { tab: pendingTab });
+        } catch (e) {}
+        pendingTab = null;
+      }
   });
   sidebar.onMessage("play", (d) => { if (d && typeof d.index === "number") playlist.play(d.index); });
   sidebar.onMessage("remove", (d) => {
