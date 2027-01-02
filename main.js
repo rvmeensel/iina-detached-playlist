@@ -727,6 +727,8 @@ function showSidebar() {
   } catch (e) {}
 }
 
+registerMenu();
+
 function onFileLoaded() {
   refreshHistory();
   if (autoOpen && sidebarLoaded && typeof sidebar.show === "function") {
