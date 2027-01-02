@@ -4,7 +4,7 @@
     "name": "Mariano Abad (fxd0h) ---remix by rvmeensel"
   },
   "identifier": "com.rvmeensel.detached-playlist-remix",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Show the playlist in IINA's sidebar with search, URL input, queue and tail-preserving shuffle.---remixed for personal use",
   "entry": "main.js",
   "preferencesPage": "pref.html",
